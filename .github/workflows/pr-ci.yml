@@ -1,0 +1,46 @@
+name: Project PR CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Project PR CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 检出待合并的提交
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 校验提交与项目内容
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # 只编译和解析，禁止连接数据库或启动机器人。
+          python3 -I -B - <<'PY'
+          import ast
+          from pathlib import Path
+
+          for name in ("bot.py", "config.py"):
+              try:
+                  compile(Path(name).read_bytes(), name, "exec")
+              except SyntaxError:
+                  raise SystemExit("Python 语法未通过检查") from None
+          tree = ast.parse(Path("bot.py").read_bytes())
+          required = {"create_subscription_table", "get_subscription", "start", "handle_card_key"}
+          defined = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+          if not required.issubset(defined):
+              raise SystemExit("订阅或消息处理接口缺失")
+          PY
